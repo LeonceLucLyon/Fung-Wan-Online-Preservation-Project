@@ -29,7 +29,8 @@ echo.
 echo [1/4] Saving a copy of WC.conf...
 if not exist "server-files\wctrlr\WC.conf.before_lan" copy /y "server-files\wctrlr\WC.conf" "server-files\wctrlr\WC.conf.before_lan" >nul
 echo [2/4] Pointing the server at %IP%...
-powershell -NoProfile -Command "$f='server-files\wctrlr\WC.conf'; $t=Get-Content $f; $t=$t -replace '^WorldAddr .*','WorldAddr %IP%'; Set-Content -Path $f -Value $t -Encoding Ascii"
+REM WC.conf is read by a Linux program: keep Linux (LF) line endings.
+powershell -NoProfile -Command "$f=(Resolve-Path 'server-files\wctrlr\WC.conf').Path; $t=[IO.File]::ReadAllText($f).Replace([string][char]13,''); $t=$t -replace '(?m)^WorldAddr .*$','WorldAddr %IP%'; [IO.File]::WriteAllText($f,$t)"
 docker exec fwo-db mysql -uroot -pejair0xx fwsubdevdb -e "UPDATE server SET Address='%IP%'; DELETE FROM authorized;"
 docker exec fwo-db mysql -uroot -pejair0xx fwworlddevdb -e "UPDATE scene SET Address='%IP%'; DELETE FROM authenticated;"
 echo [3/4] Opening game ports for your home network...
