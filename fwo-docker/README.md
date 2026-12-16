@@ -29,6 +29,14 @@ This is a preservation project. The original game went offline; this brings it b
 
 ## Quick Start
 
+### Download
+
+The whole server as one zip (`fwo-docker.zip`, v19) — same files as this repository:
+- **[fwo-docker.zip on MediaFire](https://www.mediafire.com/file/g3nc8ik547rt5m7/fwo-docker.zip/file)**
+- **[fwo-docker.zip on Google Drive](https://drive.google.com/file/d/1YwX0hNdUDil5-Vzs9RvmuHKVQRI001J6/view)**
+
+Please mirror these downloads (and the Docker images below) anywhere you can, so the game can't disappear again.
+
 ### Prerequisites
 
 1. **Docker Desktop** for Windows — [download here](https://www.docker.com/products/docker-desktop/). Install, launch it once, wait for it to finish starting.
