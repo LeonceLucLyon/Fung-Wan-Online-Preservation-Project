@@ -1,6 +1,6 @@
 @echo off
 REM ============================================================================
-REM FWO Offline - One-Shot Install (Distribution Edition, v18)
+REM FWO Offline - One-Shot Install (Distribution Edition, v19)
 REM ============================================================================
 REM
 REM This script gets a fresh FWO Offline server running from scratch:
@@ -9,7 +9,7 @@ REM   2. Loads pre-built Docker images from BACKUP_docker_images.tar (if present
 REM      OR builds locally from Dockerfiles (requires internet, may fail if
 REM      vettadock/mysql-old:4.1 is no longer hosted)
 REM   3. Brings up fwo-db
-REM   4. Restores BACKUP_v18_complete.sql (v17 + v18 patches, personal data removed)
+REM   4. Restores BACKUP_v19_complete.sql (v18 + all v19 fixes, personal data removed)
 REM      and creates the root@'%' database login the game servers use
 REM   5. Brings up fwo-server
 REM   Settings (XP rate, level cap, loot, gold, hero points): ServerConfiguration.bat
@@ -21,7 +21,7 @@ setlocal enabledelayedexpansion
 
 set DB_PASSWORD=ejair0xx
 set CONTAINER=fwo-db
-set BACKUP_FILE=%~dp0database\BACKUP_v18_complete.sql
+set BACKUP_FILE=%~dp0database\BACKUP_v19_complete.sql
 set IMAGE_TAR=%~dp0BACKUP_docker_images.tar
 
 echo.
@@ -58,7 +58,7 @@ REM ----- 2. Verify backup file exists -----
 echo [2/6] Checking gold standard backup...
 if not exist "%BACKUP_FILE%" (
     echo.
-    echo ERROR: BACKUP_v18_complete.sql not found at:
+    echo ERROR: BACKUP_v19_complete.sql not found at:
     echo   %BACKUP_FILE%
     echo.
     echo Make sure the database\ folder is intact and contains the backup file.
@@ -123,7 +123,7 @@ goto wait_loop
 echo       fwo-db is up.
 echo.
 
-REM ----- 5. Restore BACKUP_v18_complete.sql -----
+REM ----- 5. Restore BACKUP_v19_complete.sql -----
 echo [5/6] Restoring gold standard database snapshot...
 echo       (this takes about a minute on a typical machine)
 
@@ -140,7 +140,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-REM The v18 backup holds only the game databases, not MySQL's own `mysql` database,
+REM The v19 backup holds only the game databases, not MySQL's own `mysql` database,
 REM so create the login the game servers use: root from any host (they connect from
 REM the fwo-server container). Same password, old-style hash (my.cnf old-passwords).
 REM Safe to run again on an existing install.

@@ -4,6 +4,17 @@ A self-contained, single-player offline server for **Fung Wan Online**, built on
 
 This is a preservation project. The original game went offline; this brings it back as a sandbox single-player experience.
 
+## What's new in v19
+
+- **Clan system fixed properly, no band-aids.** Two real bugs were behind the old clan workarounds: 73 "ghost" members left in the hall lists by the original operators' own clan-reset script, and blank alliance slots being picked as an "empty hall". Both are fixed in the database. Minister promotion, stepping down, automatic new leaders, the village recruiter and the Clan Advisor now all work with the **original 2015 clan scripts**. The old recruiter patches and the clan auto-heal are gone: as in the original game, a clan you take from its NPC stays player-led, and if it ever empties, the next person to join becomes its leader.
+- **Stablemasters in every starter village.** The old starter villages (Jing Tian Town, Chun Feng Town, Jun Zhu Wu Village) and the Start2 / Start3 villages get their stable routes (100 gold).
+- **Auction house works.** Its 850 listing slots are created.
+- **Power fixes.** Whirlwind of Rods gives the +10 Physical Resistance its tooltip promises. Five legendary powers get their stronger "power mod" versions (Core of Fire, Great Rod Blow, Rumble of Thunder, The Preying Falcon, Cloud Spread Palm); `database\power_mods\power_mods_server.bat` turns them off again (2) if you want the original game.
+- **Game client tooltips** to match: see `game_client\README_game_client.txt`.
+- **More server options** in `ServerConfiguration.bat`: skill point and power point multipliers, skill cap and power cap.
+- **Jade Hall 0.5.4**: item stats, and a Recall button for legendary items that got lost (for example dropped on death).
+- Upgrading a v18 server instead of reinstalling: `README_UPGRADE_FROM_V18.txt`.
+
 ## What's new in v18
 
 - **Original XP curve restored.** Levels 1-221 use the designers' own table (FWO Game Data, 22 October 2004). The 2015 database had levels 186-210 shifted and damaged, which caused the old "wall" around level 194-200. Levels 222-254 continue the same curve.
@@ -38,7 +49,7 @@ The installer will:
 - Verify Docker is up
 - Load the FWO Docker images from the tarball
 - Bring up the database container
-- Restore the v18 database snapshot and create the database login the game servers use
+- Restore the v19 database snapshot and create the database login the game servers use
 - Bring up the game server container
 
 Takes ~2-3 minutes total. When it's done, launch the FWO client and connect to `127.0.0.1`.
@@ -57,8 +68,8 @@ After install, run either of these to tweak the server.
 
 | Tool | What it does |
 |---|---|
-| `ServerConfiguration.bat` | Central config menu: hero-point multiplier, gold-drop bonus, the five rare loot-pool drop rates, NPC-kill XP rate (1-10000x), and level cap (1-254). |
-| `tools\fwo_jade_hall.py` | FWO Jade Hall, the GM webpage: items, powers, character editor, forge. **Requires Python 3 — see the Jade Hall section below.** |
+| `ServerConfiguration.bat` | Central config menu: hero-point multiplier, gold-drop bonus, the five rare loot-pool drop rates, NPC-kill XP rate (1-10000x), level cap (1-254), skill/power point multipliers and skill/power caps. |
+| `tools\Start_Jade_Hall.bat` | FWO Jade Hall, the GM webpage: items (with stats), legendary recall, powers, character editor, forge. **Requires Python 3 — see the Jade Hall section below.** |
 | `tools\lan_on.bat` / `tools\lan_off.bat` | Turn LAN play on or off (run as administrator). Home network only. |
 
 Restart the server after use for changes to take effect:
@@ -105,6 +116,7 @@ If `python` isn't recognized after install, Windows 11 has a default redirect to
 
 ### Running it
 
+Double-click `tools\Start_Jade_Hall.bat`, or:
 ```cmd
 cd C:\fwo-docker\tools
 py fwo_jade_hall.py
@@ -112,13 +124,11 @@ py fwo_jade_hall.py
 
 Open `http://localhost:5001` in a browser and pick a character. **Log the character out of the game first**; changes show at the next login.
 
-The old Forge tool is kept as `tools\Forged_retired.py` (port 5000) but is no longer needed.
-
 ---
 
-## Upgrading an existing v17 server
+## Upgrading an existing v18 server
 
-You don't need to reinstall. Start the server, log out of the game, and run `database\v18_patches\apply_v18_patches.bat`. It backs up the tables it changes first. Your characters are kept.
+You don't need to reinstall: follow `README_UPGRADE_FROM_V18.txt`. Your characters are kept.
 
 ---
 
@@ -151,9 +161,9 @@ Ensure WSL2 is enabled, Hyper-V is enabled, and your Windows version is 10 build
 
 - **fwo-db**: MySQL 4.1.22 in a container. Inherits from `vettadock/mysql-old:4.1` with FWO-specific config (skip-symbolic-links, old-passwords, query log enabled). The original FWO server binaries are linked against `libmysqlclient.so.10` and only speak the pre-MySQL-4.1 password protocol — running on MySQL 5.5+ caused crashes on inventory queries.
 
-- **fwo-server**: Linux container running the four original FWO server daemons under supervisord (authsys port 7778, wctrlr port 8888, zoneserver UDP 9999, logserver port 5961). Auto-runs idempotent maintenance scripts at startup including `auto_heal_clans_v2.sql`, which keeps the clan system consistent — village recruiter enrollment, Clan Advisor access, and correct NPC-vs-player leadership.
+- **fwo-server**: Linux container running the four original FWO server daemons under supervisord (authsys port 7778, wctrlr port 8888, zoneserver UDP 9999, logserver port 5961). Auto-runs idempotent event scripts at startup. (`database\auto_heal_clans_v2.sql` is intentionally empty since v19: images built before v19 still call it.)
 
-- **Database state**: Single-file `BACKUP_v18_complete.sql` is a full snapshot of the FWO game databases (fwsubdevdb, fwworlddevdb, fwcharlog, gmadm) with all schema modifications, MERGE tables, MOTD, unlocked items, and per-character XP baseline baked in. It is v17 (the rare loot-pool system, hero/gold kill rewards, the Golden Silk legendary quest fix, the clan-leadership refactor, all game events active) plus the v18 patches in `database\v18_patches\`. It holds only the game databases; `install.bat` creates the `root` database login the servers use.
+- **Database state**: Single-file `BACKUP_v19_complete.sql` is a full snapshot of the FWO game databases (fwsubdevdb, fwworlddevdb, fwcharlog, gmadm) with all schema modifications, MERGE tables, MOTD, unlocked items, and per-character XP baseline baked in. It is v17 (the rare loot-pool system, hero/gold kill rewards, the Golden Silk legendary quest fix, all game events active) plus the v18 patches, plus the v19 fixes (stables, auction slots, power fixes and mods, clan fix, QOL settings). It holds only the game databases; `install.bat` creates the `root` database login the servers use.
 
 ---
 

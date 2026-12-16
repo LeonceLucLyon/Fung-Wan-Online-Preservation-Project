@@ -1,5 +1,5 @@
 """
-FWO Jade Hall - GM tool for the offline preservation server (v0.5, 2026-12-12)
+FWO Jade Hall - GM tool for the offline preservation server (v0.5.4, 2026-12-14)
 (formerly the FWO Item Mall; the Forge tool fwo_admin.py is merged in)
 
 Run with:  py fwo_jade_hall.py        (Windows; needs Flask:  py -m pip install flask)
@@ -64,7 +64,7 @@ import platform
 import subprocess
 import sys
 
-from flask import Flask, render_template_string, request, redirect, url_for
+from flask import Flask, render_template_string, request, redirect, url_for, jsonify
 from urllib.parse import quote
 
 app = Flask(__name__)
@@ -171,6 +171,160 @@ def load_items():
     return items
 
 
+# ---------------------------------------------------------------------------
+# Item stats (read-only): what the SERVER applies for an item, in plain words
+# ---------------------------------------------------------------------------
+EFFECTS = None                          # EffectID -> {lowercased column: int}, loaded once
+EQUIP_FIELDS = {1: 5, 2: 5, 3: 5, 4: 5, 10: 5, 18: 4, 20: 5, 104: 5}   # type -> Field1..N are effects
+LOOK_FIELDS = {2: (9, 10, 11, 12), 3: (9, 10, 11, 12), 20: (9, 10, 11, 12), 4: (11, 12), 18: (11, 12)}
+CONSUMABLE_GROUP = 6
+ELEM = [("physical", "Physical"), ("unarmed", "Unarmed"), ("fire", "Fire"), ("cold", "Cold"),
+        ("poison", "Poison"), ("lightning", "Lightning"), ("direct", "Force"), ("chi", "Chi")]
+STATUS = [("stun", "Stun"), ("slow", "Slow"), ("entangle", "Entangle"), ("blind", "Blind"),
+          ("confusion", "Confusion"), ("bezerk", "Berserk"), ("knockdown", "Knockdown")]
+IMMUNITY_BITS = [(1, "Slow"), (2, "Stun"), (8, "Physical damage"), (32, "Poison damage"),
+                 (128, "Fire damage"), (256, "Entangle"), (512, "Blind"), (1024, "Confusion"), (2048, "Berserk")]
+SIMPLE = [("attackplus", "Attack Rating {:+d}"), ("attackperc", "Attack Rating {:+d}%"),
+          ("defenseplus", "Defense Rating {:+d}"), ("defenseperc", "Defense Rating {:+d}%"),
+          ("maxhitpointsplus", "Max HP {:+d}"), ("maxhitpointsperc", "Max HP {:+d}%"),
+          ("maxchiplus", "Max Chi {:+d}"), ("maxchiperc", "Max Chi {:+d}%"),
+          ("hitpointsregenplus", "HP regeneration {:+d}"), ("chipointsregenplus", "Chi regeneration {:+d}"),
+          ("hitpointplus", "Heals {} HP"), ("hitpointperc", "Heals {}% of max HP"),
+          ("chiplus", "Restores {} Chi"), ("chiperc", "Restores {}% of max Chi"),
+          ("consthpplus", "Heals {} HP over time"), ("constchiplus", "Restores {} Chi over time"),
+          ("strengthplus", "Strength {:+d}"), ("constitutionplus", "Constitution {:+d}"),
+          ("agilityplus", "Agility {:+d}"), ("mindplus", "Mind {:+d}"), ("perceptionplus", "Perception {:+d}"),
+          ("blockchangeplus", "Block chance {:+d}"), ("weightplus", "Carry weight {:+d}"),
+          ("weightperc", "Carry weight {:+d}%"), ("weaponspeed", "Weapon speed {:+d}"),
+          ("criticalchance", "Critical chance {:+d}"), ("criticalhit", "Critical damage {:+d}"),
+          ("powerrankplusone", "Power rank {:+d}"), ("hardendefense", "Harden Defense"),
+          ("penetrate", "Penetrate"), ("strength", "Strength (status) {}"), ("weakness", "Weakness {}")]
+
+
+def load_effects():
+    global EFFECTS
+    eff = {}
+    for r in parse_tsv(run_sql("SELECT * FROM effects", quiet=True)):
+        row = {}
+        for k, v in r.items():
+            try:
+                row[k.lower()] = int(v)
+            except (TypeError, ValueError):
+                row[k.lower()] = 0
+        eff[row.get("effectid", 0)] = row
+    EFFECTS = eff
+    log_event("INFO", f"effects loaded: {len(eff)}")
+    return eff
+
+
+def effect_lines(eid):
+    """Plain-language lines for one effects row, or a note if the number is not an effect."""
+    e = (EFFECTS if EFFECTS is not None else load_effects()).get(int(eid))
+    if e is None:
+        return [f"(effect {eid} does not exist)"]
+    out = []
+    for key, label in ELEM:
+        lo, hi = e.get(f"min{key}dmgplus", 0), e.get(f"max{key}dmgplus", 0)
+        if lo or hi:
+            out.append(f"{label} damage +{lo}~{hi}")
+    for key, label in ELEM:
+        lo, hi = e.get(f"mininst{key}dmg", 0), e.get(f"maxinst{key}dmg", 0)
+        if lo or hi:
+            out.append(f"Inflicts {lo}~{hi} {label} damage")
+    for key, label in ELEM:
+        v = e.get(f"const{key}dmg", 0)
+        if v:
+            out.append(f"{v} {label} damage over time")
+    for key, label in (("physical", "Physical"), ("fire", "Fire"), ("cold", "Cold"),
+                       ("poison", "Poison"), ("lightning", "Lightning")):
+        v = e.get(f"{key}resistplus", 0)
+        if v:
+            out.append(f"{label} resistance {v:+d}")
+    for key, fmt in SIMPLE:
+        v = e.get(key, 0)
+        if v:
+            out.append(fmt.format(v) if "{" in fmt else fmt)
+    d, c = e.get("thorndrain", 0), e.get("thornchi", 0)
+    if d > 0: out.append(f"Reflects {d}% of damage")
+    if d < 0: out.append(f"Drains {-d}% of damage to HP")
+    if c > 0: out.append(f"Reflects {c}% of damage to Chi")
+    if c < 0: out.append(f"Drains {-c}% of damage to Chi")
+    for key, label in STATUS:
+        v = e.get(key, 0)
+        if v == 255: out.append(f"Removes {label}")
+        elif v: out.append(f"{label}")
+    for col, word in (("immunityid", "Immune to"), ("removeimmunityid", "Removes immunity to")):
+        bits = e.get(col, 0)
+        if bits:
+            names = [n for b, n in IMMUNITY_BITS if bits & b]
+            rest = bits & ~sum(b for b, _ in IMMUNITY_BITS)
+            out.append(f"{word} " + ", ".join(names + ([f"bits {rest}"] if rest else [])))
+    return out or [f"(effect {eid} has no stat values)"]
+
+
+def item_stats(item_id, names=None):
+    """Read-only description of an item from the item + effects tables."""
+    names = names or {}
+    iid = int(item_id)
+    rows = parse_tsv(run_sql(f"SELECT * FROM item WHERE ItemID={iid}", quiet=True))
+    if not rows:
+        return {"id": iid, "sections": [["Not on the server", ["This item has no row in the item table."]]]}
+    it = {k: int(v) if v.lstrip("-").isdigit() else 0 for k, v in rows[0].items()}
+    f = lambda n: it.get(f"Field{n}", 0)
+    t = iid >> 16
+    sections = []
+    basics = [f"Level {it.get('LevelGroup', 0)}", f"Weight {it.get('Weight', 0)}",
+              f"Shop price {it.get('BuyPrice', 0)}", f"Durability (hardness) {it.get('Hardness', 0)}"]
+    if it.get("DecayRate"):
+        basics.append(f"Decays: value {it['DecayValue']}, rate {it.get('DecayRate', 0)}")
+    if it.get("NoTransFlag"):
+        basics.append("Cannot be traded")
+    sections.append(["Basics", basics])
+    if t in WEAPON_GROUPS:
+        sections.append(["Weapon", [f"Base damage {f(9)}~{f(10)}",
+                                    f"Needs Strength {f(1)}, Agility {f(2)}, Perception {f(3)}"]])
+        for n in range(4, 9):
+            cid = f(n)
+            if not cid:
+                continue
+            crow = parse_tsv(run_sql(f"SELECT Field4, Field5, Field7 FROM item WHERE ItemID={int(cid)}", quiet=True))
+            title = f"Built-in: {names.get(cid, 'component')} ({cid})"
+            if not crow:
+                sections.append([title, ["(component has no item row)"]]); continue
+            c4, c5, c7 = (int(crow[0][k] or 0) for k in ("Field4", "Field5", "Field7"))
+            when = f"on hit, lasts {c7}s" if c5 == 1 else "always on"
+            sections.append([f"{title} - {when}", effect_lines(c4) if c4 else ["(no effect)"]])
+    elif t == COMPONENT_GROUP:
+        when = f"on hit, lasts {f(7)}s" if f(5) == 1 else "always on"
+        sections.append([f"Component (level {f(1)}) - {when}", effect_lines(f(4)) if f(4) else ["(no effect)"]])
+    elif t == CONSUMABLE_GROUP:
+        for n in range(2, 7):
+            if f(n):
+                dur = f(n + 5)
+                sections.append([f"Effect {f(n)}" + ("" if dur in (0, 9999) else f" - lasts {dur}s"),
+                                 effect_lines(f(n))])
+    elif t in EQUIP_FIELDS:
+        lines = []
+        for n in range(1, EQUIP_FIELDS[t] + 1):
+            if f(n):
+                lines += effect_lines(f(n))
+        sections.append(["While equipped", lines or ["(no stats)"]])
+        if t in LOOK_FIELDS:
+            sections.append(["Look (model numbers)", [", ".join(str(f(n)) for n in LOOK_FIELDS[t])]])
+    else:
+        raw = [f"Field{n} = {f(n)}" for n in range(1, 13) if f(n)]
+        sections.append(["Raw fields (this item type has no stat layout)", raw or ["(all zero)"]])
+    if it.get("SetID"):
+        sl = []
+        for n in range(1, 7):
+            e = it.get(f"SetEffID{n}", 0)
+            if e:
+                sl += effect_lines(e)
+        sections.append([f"Set {it['SetID']} bonus (full set of {it.get('SetCount', 0)} pieces)",
+                         sl or ["(no set effects)"]])
+    return {"id": iid, "sections": sections}
+
+
 def item_row(item_id):
     rows = parse_tsv(run_sql(
         f"SELECT ItemID, Hardness, DecayValue, DecayRate, Field4, Field5, Field6, Field7, Field8 "
@@ -232,8 +386,99 @@ def legendary_scan():
         else:
             kind, who = "ghost", f"deleted character {holder}"
         out.append({"id": int(r["ItemID"]), "name": names.get(int(r["ItemID"]), "(no name)"),
-                    "kind": kind, "who": who, "revert": r["revertToID"], "decay": r["DecayCounter"]})
+                    "kind": kind, "who": who, "holder": holder, "revert": r["revertToID"], "decay": r["DecayCounter"]})
+    locs = legendary_locations([o["id"] for o in out])
+    cnames = {cid: c["Name"] for cid, c in chars.items()}
+    for o in out:
+        places = locs.get(o["id"], [])
+        o["where"] = "; ".join(place_label(p, cnames) for p in places)
+        if o["kind"] in ("player", "ghost"):
+            mine = [p for p in places if p["CharID"] == o["holder"]]
+            o["status"] = "ok" if mine and len(places) == 1 else ("lost" if not places else "mismatch")
+        else:
+            o["status"] = "stray" if places else "ok"
+        o["recall"] = o["status"] != "ok" or o["kind"] in ("player", "ghost")
     return out
+
+
+INV_EMPTY = ("ItemID=0, Quantity=0, Identified=0, Durability=100, Hardness=0, Level=1, XP=0, "
+             "Field1=0, Field2=0, Field3=0, Field4=0, Field5=0")
+
+
+def legendary_locations(item_ids):
+    """Where legendary items physically are: {ItemID: [{'table','Indx','CharID','SlotNum'}]}."""
+    ids = ",".join(str(int(i)) for i in item_ids) or "0"
+    found = {}
+    for kind in ("charinv", "stash"):
+        for n in range(10):
+            t = f"{kind}_{n}"
+            for r in parse_tsv(run_sql(f"SELECT Indx, CharID, ItemID, SlotNum FROM {t} WHERE ItemID IN ({ids})",
+                                       quiet=True)):
+                found.setdefault(int(r["ItemID"]), []).append(
+                    {"table": t, "Indx": int(r["Indx"]), "CharID": int(r["CharID"]), "SlotNum": int(r["SlotNum"])})
+    for t in ("auctionitems", "oldauctionitems"):
+        for r in parse_tsv(run_sql(f"SELECT Indx, OwnerID, ItemID FROM {t} WHERE ItemID IN ({ids})", quiet=True)):
+            found.setdefault(int(r["ItemID"]), []).append(
+                {"table": t, "Indx": int(r["Indx"]), "CharID": int(r["OwnerID"]), "SlotNum": -1})
+    return found
+
+
+def place_label(p, names):
+    who = names.get(str(p["CharID"]), f"CharID {p['CharID']}")
+    if p["table"].startswith("charinv"):
+        return f"{who}: {slot_label(p['SlotNum'])}"
+    if p["table"].startswith("stash"):
+        return f"{who}: stash"
+    return f"{who}: auction house"
+
+
+def recall_legendary(item_id):
+    """Take a legendary out of every bag/stash/auction slot (UPDATE only) and give ownership back to its
+    original NPC (uniqueitem.revertToID) with a full charge. Refuses if anyone involved is logged in."""
+    item_id = int(item_id)
+    uq = parse_tsv(run_sql(f"SELECT ItemID, CharID, revertToID, DecayCounter FROM uniqueitem WHERE ItemID={item_id}"))
+    if not uq:
+        return False, "Not a tracked legendary (no uniqueitem row)."
+    uq = uq[0]
+    holder, revert = int(uq["CharID"]), int(uq["revertToID"] or 0)
+    places = legendary_locations([item_id]).get(item_id, [])
+    involved = {holder} | {p["CharID"] for p in places}
+    online = [c for c in involved if is_player(c) and char_online(c)]
+    if online:
+        return False, f"Refused: character(s) {online} logged in (or stale login row). Log them out first."
+    undo = []
+    for p in places:
+        t, ix = p["table"], p["Indx"]
+        if t.startswith(("charinv", "stash")):
+            old = parse_tsv(run_sql(f"SELECT * FROM {t} WHERE Indx={ix} AND ItemID={item_id}"))
+            run_sql(f"UPDATE {t} SET {INV_EMPTY} WHERE Indx={ix} AND ItemID={item_id}")
+            if old:
+                o = old[0]
+                undo.append(f"UPDATE {t} SET ItemID={item_id}, Quantity={o['Quantity']}, Identified={o['Identified']}, "
+                            f"Durability={o['Durability']}, Hardness={o['Hardness']}, Level={o['Level']}, XP={o['XP']}, "
+                            + ", ".join(f"Field{k}={o[f'Field{k}']}" for k in range(1, 6))
+                            + f" WHERE Indx={ix} AND ItemID=0;")
+        elif t == "auctionitems":
+            run_sql(f"UPDATE auctionitems SET ItemID=0, BidAmount=0, BidderID=0, OwnerID=0, AuctionDate=0, SoldFlag=0, "
+                    f"Field1=0, Field2=0, Field3=0, Field4=0, Field5=0, FixedPrice=0 WHERE Indx={ix} AND ItemID={item_id}")
+        else:
+            run_sql(f"UPDATE oldauctionitems SET ItemID=0, LastDate=0, OwnerID=0, "
+                    f"Field1=0, Field2=0, Field3=0, Field4=0, Field5=0 WHERE Indx={ix} AND ItemID={item_id}")
+    it = item_row(item_id)
+    full = int(it["DecayValue"]) if it and int(it["DecayValue"]) > 1 else int(uq["DecayCounter"])
+    run_sql(f"UPDATE uniqueitem SET CharID={revert}, DecayCounter={full} WHERE ItemID={item_id} AND CharID={holder}")
+    undo.append(f"UPDATE uniqueitem SET CharID={holder}, DecayCounter={int(uq['DecayCounter'])} "
+                f"WHERE ItemID={item_id} AND CharID={revert};")
+    left = legendary_locations([item_id]).get(item_id, [])
+    now = parse_tsv(run_sql(f"SELECT CharID FROM uniqueitem WHERE ItemID={item_id}"))
+    log_event("RECALL", f"{item_id}: holder {holder} -> {revert}; removed from {len(places)} slot(s); left {len(left)}")
+    log_event("UNDO", " ".join(undo))
+    if left or not now or int(now[0]["CharID"]) != revert:
+        return False, f"Recall incomplete (still in {len(left)} slot(s), holder now {now}). See /debug."
+    where = f" Removed from {len(places)} slot(s)." if places else " It was not in any bag, stash or auction."
+    return True, (f"Recalled: ownership returned to {('NPC ' + str(revert)) if revert else 'the unassigned pool'}, "
+                  f"charge {full}.{where} Restart the server (docker-compose restart fwo-server) so it forgets "
+                  f"the old owner, then deliver it from the item shop.")
 
 
 def empty_bag_rows(charid):
@@ -349,7 +594,7 @@ def load_powers():
             names[int(r["id"])] = n
     out = []
     for r in parse_tsv(run_sql(
-            "SELECT PowerID, StanceID, StanceRank, ClanID FROM powers", quiet=True)):
+            "SELECT PowerID, StanceID, StanceRank, ClanID, BuyPrice FROM powers", quiet=True)):
         pid = int(r["PowerID"])
         out.append({
             "id": pid,
@@ -359,6 +604,9 @@ def load_powers():
             "need": int(r["StanceRank"]),
             "clan": int(r["ClanID"]),
             "quest": QUEST_POWERS.get(pid, ""),
+            # NPC-only powers: BuyPrice 9999 (all 406 of them have PowerID < 1001).
+            # The client has no icon for them, so they don't show up in game.
+            "npc": int(r["BuyPrice"]) == 9999,
         })
     out.sort(key=lambda x: (x["stance"], x["need"], x["name"].lower()))
     POWERS = out
@@ -462,7 +710,7 @@ def char_sheet(charid):
         return None
     snames, knames = dict(real_stances()), game_names("skill")
     real_skills = {int(r["SkillID"]) for r in parse_tsv(run_sql("SELECT SkillID FROM skills", quiet=True))}
-    pnames = {p["id"]: p["name"] for p in (POWERS if POWERS is not None else load_powers())}
+    pnames = {p["id"]: p["name"] + (" [NPC, no icon]" if p["npc"] else "") for p in (POWERS if POWERS is not None else load_powers())}
     stances = [{"indx": int(r["Indx"]), "id": int(r["StanceID"]), "rank": int(r["Rank"]),
                 "name": snames.get(int(r["StanceID"]), f"Stance {r['StanceID']}")}
                for r in parse_tsv(run_sql(f"SELECT Indx, StanceID, Rank FROM stancelist_{n} WHERE CharID={charid} ORDER BY Indx", quiet=True))]
@@ -486,6 +734,26 @@ def _num(form, key, lo, hi, label):
     if not lo <= v <= hi:
         raise ValueError(f"{label} must be {lo} to {hi} (got {v}).")
     return v
+
+
+def remove_power(charid, indx, power_id):
+    """Empty one powerlist row (PowerID=0, Rank=0), like the game's unused slots. Never DELETE."""
+    charid, indx, power_id = int(charid), int(indx), int(power_id)
+    t = f"powerlist_{charid % 10}"
+    log_event("POWER", f"remove: CharID={charid} Indx={indx} PowerID={power_id}")
+    if char_online(charid):
+        return False, "Character is logged in (or has a stale login row). Log out first."
+    row = parse_tsv(run_sql(f"SELECT Indx, PowerID, Rank FROM {t} WHERE Indx={indx} AND CharID={charid}"))
+    if not row or int(row[0]["PowerID"]) != power_id:
+        return False, "That power is not in that slot any more. Reload the page."
+    old = int(row[0]["Rank"] or 0)
+    run_sql(f"UPDATE {t} SET PowerID=0, Rank=0 WHERE Indx={indx} AND CharID={charid} AND PowerID={power_id}")
+    got = parse_tsv(run_sql(f"SELECT PowerID, Rank FROM {t} WHERE Indx={indx} AND CharID={charid}"))
+    if not got or int(got[0]["PowerID"]) != 0:
+        log_event("POWER", f"remove read-back mismatch: {got}")
+        return False, f"The removal did not stick (read-back {got})."
+    log_event("UNDO", f"UPDATE {t} SET PowerID={power_id}, Rank={old} WHERE Indx={indx} AND CharID={charid} AND PowerID=0;")
+    return True, f"Removed (was rank {old})."
 
 
 def save_sheet(charid, form):
@@ -685,6 +953,16 @@ def shop(charid):
     return render_template_string(SHOP_TMPL, c=c, free=free, items_json=json.dumps(items))
 
 
+@app.route("/item_stats/<int:item_id>")
+def item_stats_route(item_id):
+    try:
+        names = {it["id"]: it["name"] for it in (ITEMS if ITEMS is not None else load_items())}
+        return jsonify(item_stats(item_id, names))
+    except Exception as e:
+        log_event("ERROR", f"item_stats {item_id}: {e}")
+        return jsonify({"id": item_id, "error": str(e)}), 500
+
+
 @app.route("/deliver", methods=["POST"])
 def do_deliver():
     charid = int(request.form["charid"])
@@ -720,8 +998,30 @@ def legendaries():
     for r in rows:
         counts[r["kind"]] = counts.get(r["kind"], 0) + 1
     order = {"player": 0, "ghost": 1, "pool": 2, "npc": 3}
-    rows.sort(key=lambda r: (order[r["kind"]], r["name"].lower()))
-    return render_template_string(LEG_TMPL, rows=rows, counts=counts)
+    rows.sort(key=lambda r: ({"lost": 0, "mismatch": 0, "stray": 0}.get(r["status"], 1), order[r["kind"]], r["name"].lower()))
+    return render_template_string(LEG_TMPL, rows=rows, counts=counts, flash=None, flash_ok=True)
+
+
+@app.route("/recall_legendary", methods=["POST"])
+def do_recall_legendary():
+    item_id = int(request.form.get("item", "0") or 0)
+    try:
+        ok, msg = recall_legendary(item_id)
+    except Exception as e:
+        log_event("ERROR", f"recall {item_id}: {e}")
+        ok, msg = False, str(e)
+    global ITEMS
+    ITEMS = None
+    try:
+        rows = legendary_scan()
+    except Exception as e:
+        return render_template_string(ERROR_TMPL, error=str(e))
+    counts = {}
+    for r in rows:
+        counts[r["kind"]] = counts.get(r["kind"], 0) + 1
+    order = {"player": 0, "ghost": 1, "pool": 2, "npc": 3}
+    rows.sort(key=lambda r: ({"lost": 0, "mismatch": 0, "stray": 0}.get(r["status"], 1), order[r["kind"]], r["name"].lower()))
+    return render_template_string(LEG_TMPL, rows=rows, counts=counts, flash=msg, flash_ok=ok)
 
 
 @app.route("/powers/<int:charid>")
@@ -757,9 +1057,21 @@ def do_learn_power():
     return redirect(f"/powers/{charid}?ok={'1' if ok else '0'}&msg=" + quote(f"{name}: {msg}"))
 
 
+@app.route("/remove_power/<int:charid>", methods=["POST"])
+def do_remove_power(charid):
+    try:
+        ok, msg = remove_power(charid, request.form["indx"], request.form["power"])
+    except Exception as e:
+        log_event("ERROR", f"remove_power: {e}")
+        ok, msg = False, str(e)
+    return redirect(f"/editor/{charid}?rm_ok={'1' if ok else '0'}&rm_msg=" + quote(msg))
+
+
 @app.route("/editor/<int:charid>", methods=["GET", "POST"])
 def editor(charid):
     msgs, ok = [], None
+    if request.args.get("rm_msg"):
+        msgs, ok = [request.args["rm_msg"]], request.args.get("rm_ok") == "1"
     try:
         if request.method == "POST":
             ok, msgs = save_sheet(charid, request.form)
@@ -852,6 +1164,9 @@ BASE_CSS = """
 <style>
 body { font-family: system-ui, sans-serif; max-width: 1000px; margin: 1.5em auto; padding: 0 1em; color: #222; }
 nav { margin-bottom: 1em; } nav a { margin-right: 1em; }
+.statsbox { background: #f4f8ff; border-left: 4px solid #5b8def; padding: .6em 1em; margin: 1em 0; }
+.statsbox h4 { margin: .6em 0 .2em; }
+.statsbox ul { margin: 0; padding-left: 1.3em; }
 .warning { background: #fff8dc; border-left: 4px solid #d4a017; padding: .7em 1em; margin: 1em 0; }
 .error { background: #ffe5e5; border-left: 4px solid #c00; padding: .7em 1em; margin: 1em 0; }
 .success { background: #e6f7e6; border-left: 4px solid #2c2; padding: .7em 1em; margin: 1em 0; }
@@ -891,6 +1206,7 @@ SHOP_TMPL = """<!doctype html><html><head><title>Mall - {{ c.Name }}</title>{{ c
   <input type="search" id="q" placeholder="Search items, e.g. heart of the kirin" autofocus>
   <p class="muted" id="count"></p>
   <div id="results"><table id="rt"></table></div>
+  <div id="stats" class="statsbox" style="display:none"></div>
  </div>
  <div>
   <h3>Cart</h3>
@@ -925,9 +1241,23 @@ function render(){
       tag = ' <span class="leg">[Legendary]</span>';
       if (i.holder >= PLAYER_MIN){ tag += ' <span class="muted">held by player '+i.holder+'</span>'; btn = ''; }
     }
-    h += '<tr><td>'+esc(i.name)+tag+'</td><td class="muted">'+i.id+'</td><td>'+btn+'</td></tr>';
+    h += '<tr><td>'+esc(i.name)+tag+'</td><td class="muted">'+i.id+'</td><td><button onclick="stats('+i.id+')">Stats</button> '+btn+'</td></tr>';
   }
   document.getElementById('rt').innerHTML = h;
+}
+function stats(id){
+  const box = document.getElementById('stats'); const it = ITEMS.find(i=>i.id===id);
+  box.style.display='block'; box.innerHTML = '<b>'+esc(it ? it.name : String(id))+'</b> <span class="muted">loading...</span>';
+  fetch('/item_stats/'+id).then(r=>r.json()).then(d=>{
+    let h = '<b>'+esc(it ? it.name : String(id))+'</b> <span class="muted">('+id+') - what the server applies</span>';
+    if (d.error){ h += '<p class="fail">'+esc(d.error)+'</p>'; }
+    for (const sec of (d.sections||[])){
+      h += '<h4>'+esc(sec[0])+'</h4><ul>';
+      for (const line of sec[1]) h += '<li>'+esc(line)+'</li>';
+      h += '</ul>';
+    }
+    box.innerHTML = h;
+  }).catch(e=>{ box.innerHTML = '<p class="fail">Could not load stats: '+esc(String(e))+'</p>'; });
 }
 function add(id){
   const it = ITEMS.find(i=>i.id===id);
@@ -991,7 +1321,12 @@ POWERS_TMPL = """<!doctype html><html><head><title>Powers - {{ c.Name }}</title>
  <label><input type="checkbox" id="ho"> Hide powers I know</label>
 </p>
 <p class="muted" id="count"></p>
-<div id="results" style="max-height:65vh;overflow-y:auto"><table id="pt"></table></div>
+<div id="results" style="max-height:65vh;overflow-y:auto"><h2>Player powers</h2><table id="pt"></table>
+<h2 id="nph">NPC-only powers</h2>
+<div class="warning" id="npw"><b>Warning:</b> these are monster powers. The client has no icon for them, so a learned
+NPC power does not show in the character's power list or action tray and may not be usable. Some can also behave
+oddly on a player. Learn them only to experiment, and remove them again in the Editor.</div>
+<table id="npt"></table></div>
 <div class="warning">Powers are free here and do not use power points. A power needs its stance at the
 listed rank to be usable; the mall gives it anyway and marks it in red if this character's stance is too low.
 Log out first; the power is there at next login. Undo SQL for every change is on the <a href="/debug">Debug</a> page.</div>
@@ -1006,22 +1341,30 @@ function render(){
   const t = q.value.trim().toLowerCase(), s = +st.value;
   let hits = P.filter(p => (!t || p.name.toLowerCase().includes(t) || String(p.id)===t) && (!s || p.stance===s)
                          && (!qo.checked || p.quest) && (!ho.checked || !OWN[p.id]));
-  document.getElementById('count').textContent = hits.length + ' powers';
+  const pl = hits.filter(p=>!p.npc), nn = hits.filter(p=>p.npc);
+  document.getElementById('count').textContent = pl.length + ' player powers, ' + nn.length + ' NPC-only powers';
+  document.getElementById('pt').innerHTML = rows(pl);
+  document.getElementById('npt').innerHTML = rows(nn);
+  ['nph','npw','npt'].forEach(id=>document.getElementById(id).style.display = nn.length ? '' : 'none');
+}
+function rows(list){
   let h = '<tr><th>Power</th><th>Stance</th><th>Needs</th><th>Known</th><th>Rank</th><th></th></tr>';
-  for (const p of hits.slice(0,400)){
+  for (const p of list.slice(0,400)){
     const mine = ST[p.stance] || 0, low = mine < p.need;
     let tag = p.quest==='quest' ? ' <span class="leg">[Quest]</span>' : (p.quest==='starter' ? ' <span class="muted">[Starter]</span>' : '');
     if (p.clan) tag += ' <span class="muted">[Clan '+p.clan+']</span>';
+    if (p.npc) tag += ' <span class="fail">[NPC, no icon]</span>';
     const known = OWN[p.id] ? 'rank '+OWN[p.id] : '';
     let sel = '<select id="r'+p.id+'">'; for (let r=1;r<=5;r++) sel += '<option'+((OWN[p.id]?OWN[p.id]:5)===r?' selected':'')+'>'+r+'</option>'; sel += '</select>';
     h += '<tr><td>'+esc(p.name)+tag+' <span class="muted">('+p.id+')</span></td><td>'+esc(p.stance_name)+'</td>'
        + '<td class="'+(low?'fail':'ok')+'">'+p.need+' (you: '+mine+')</td><td>'+known+'</td><td>'+sel+'</td>'
        + '<td><button onclick="learn('+p.id+')">'+(OWN[p.id]?'Set rank':'Learn')+'</button></td></tr>';
   }
-  document.getElementById('pt').innerHTML = h;
+  return h;
 }
 function learn(id){
   const p = P.find(x=>x.id===id), r = document.getElementById('r'+id).value;
+  if (p.npc && !confirm(p.name+' is an NPC-only power: no icon in the client, it will not show in game and may not work. Learn it anyway?')) return;
   if ((ST[p.stance]||0) < p.need && !confirm(p.name+' needs '+p.stance_name+' rank '+p.need+'. This character has '+(ST[p.stance]||0)+'. Give it anyway?')) return;
   document.getElementById('fp').value=id; document.getElementById('fr').value=r; document.getElementById('fn').value=p.name;
   document.getElementById('f').submit();
@@ -1068,17 +1411,26 @@ Log out first. Undo SQL for every change is on the <a href="/debug">Debug</a> pa
 <button type="button" onclick="setAll('p_',10)">All powers 10</button>
 <input type="search" id="pq" placeholder="Filter powers" style="width:12em" oninput="filt()"></p>
 <table id="pt">{% for p in sh.powers %}<tr data-n="{{ p.name|lower }}"><td>{{ p.name }} <span class="muted">({{ p.id }})</span></td>
-<td><input class="n r" name="p_{{ p.indx }}" value="{{ p.rank }}" data-max="{{ RANK_MAX }}" data-min="1"></td></tr>{% endfor %}</table>
+<td><input class="n r" name="p_{{ p.indx }}" value="{{ p.rank }}" data-max="{{ RANK_MAX }}" data-min="1">
+<button type="button" onclick='rmPower({{ p.indx }}, {{ p.id }}, {{ p.name|tojson }})'>Remove</button></td></tr>{% endfor %}</table>
 <p class="muted">To give a new power, use <a href="/powers/{{ c.CharID }}">Learn powers</a>, then set its rank here.</p>
 </div></div>
 <p><button class="primary" type="submit">Save changes</button> <span class="muted">Only fields you changed are written.</span></p>
 </form>
+<form id="rmf" method="post" action="/remove_power/{{ c.CharID }}" style="display:none"><input name="indx" id="rmi"><input name="power" id="rmp"></form>
 <script>
 const SOFT = {{ RANK_SOFT }};
 const SKIP_UNLEARNED = new Set([...document.querySelectorAll('input[name^="k_"]')].filter(i=>i.nextElementSibling).map(i=>i.name));
 const START = {}; document.querySelectorAll('#ed input.n').forEach(i=>START[i.name]=i.value);
 function mark(i){ const v=+i.value; i.classList.toggle('hi', i.classList.contains('r') && v>(i.name.startsWith('p_')?5:SOFT)); }
 function setAll(p,v){ document.querySelectorAll('input[name^="'+p+'"]').forEach(i=>{i.value=v;mark(i);}); }
+function rmPower(indx, pid, name){
+  if (!confirm('Remove '+name+' from this character?\\n\\nIts slot is emptied the same way the game stores an unused slot. '
+      +'If it is on the action tray, that tray button will be empty at next login. Undo SQL goes on the Debug page.\\n\\n'
+      +'Unsaved changes on this page will be lost. Remove it?')) return;
+  document.getElementById('rmi').value = indx; document.getElementById('rmp').value = pid;
+  document.getElementById('rmf').submit();
+}
 function filt(){ const t=document.getElementById('pq').value.toLowerCase(); document.querySelectorAll('#pt tr').forEach(r=>r.style.display=r.dataset.n.includes(t)?'':'none'); }
 document.querySelectorAll('#ed input.n').forEach(i=>{mark(i); i.addEventListener('input',()=>mark(i));});
 function check(){
@@ -1142,15 +1494,22 @@ fill(COMPS); if(W.length) pick(W[0].indx);
 
 LEG_TMPL = """<!doctype html><html><head><title>Legendaries</title>{{ css|safe }}</head><body>""" + NAV + """
 <h1>Who holds every legendary</h1>
+{% if flash %}<div class="{{ 'warning' if flash_ok else 'warning fail' }}">{{ flash }}</div>{% endif %}
 <p>Read live from <code>uniqueitem</code>. Players: {{ counts.get('player',0) }}, ghosts (deleted characters):
 {{ counts.get('ghost',0) }}, unassigned: {{ counts.get('pool',0) }}, NPCs: {{ counts.get('npc',0) }}.</p>
-<p class="muted">Only items listed here are tracked as one-of-a-kind. Anything else (for example the Snow Drinking
-Saber) is an ordinary item and the mall can hand out as many as you like. A ghost-held legendary is free to take;
-the game itself would return it to its NPC on its next upkeep pass.</p>
-<table><tr><th>Item</th><th>ID</th><th>Held by</th><th>Returns to</th><th>Charge</th></tr>
+<p class="muted">"Where it is" is checked in every bag, stash and auction slot. <b>LOST</b> = registered to a
+character but not in any of their slots (for example dropped on death); <b>MISMATCH</b> = in someone else's slot;
+<b>STRAY</b> = an NPC owns it but a copy sits in a slot.</p>
+<div class="warning"><b>Recall</b> takes the item out of every bag, stash and auction slot it is in and gives it back to
+its original NPC with a full charge (like a legendary nobody has won yet). Everyone involved must be logged out.
+Restart the server afterwards, then deliver it from the item shop. Undo lines go to the debug log.</div>
+<table><tr><th>Item</th><th>ID</th><th>Held by</th><th>Where it is</th><th>Returns to</th><th>Charge</th><th></th></tr>
 {% for r in rows %}<tr><td>{{ r.name }}</td><td class="muted">{{ r.id }}</td>
 <td class="{{ 'fail' if r.kind=='player' else ('leg' if r.kind=='ghost' else '') }}">{{ r.who }}</td>
-<td class="muted">{{ r.revert }}</td><td class="muted">{{ r.decay }}</td></tr>{% endfor %}
+<td>{% if r.status=='lost' %}<span class="fail"><b>LOST</b> - not in any slot</span>{% elif r.status=='mismatch' %}<span class="fail"><b>MISMATCH</b></span> {{ r.where }}{% elif r.status=='stray' %}<span class="leg"><b>STRAY</b></span> {{ r.where }}{% else %}<span class="muted">{{ r.where }}</span>{% endif %}</td>
+<td class="muted">{{ r.revert }}</td><td class="muted">{{ r.decay }}</td>
+<td>{% if r.recall %}<form method="post" action="/recall_legendary" data-n="{{ r.name }} ({{ r.id }})" onsubmit="return confirm('Recall ' + this.dataset.n + ' to its NPC? It is removed from every bag, stash and auction slot.');">
+<input type="hidden" name="item" value="{{ r.id }}"><button type="submit">Recall</button></form>{% endif %}</td></tr>{% endfor %}
 </table></body></html>"""
 
 ERROR_TMPL = """<!doctype html><html><head><title>Error</title>{{ css|safe }}</head><body>""" + NAV + """

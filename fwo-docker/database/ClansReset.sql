@@ -3,6 +3,7 @@
 
 
 /* Flush guildlist/clanlist/intdata 0-9 */
+UPDATE `fwworlddevdb`.`guildlist_0` SET `CharID`=0 WHERE `CharID`>1;  -- added in v19: the original skipped guildlist_0 (left 73 ghost members)
 UPDATE `fwworlddevdb`.`guildlist_1` SET `CharID`=0 WHERE `CharID`>1;
 UPDATE `fwworlddevdb`.`guildlist_2` SET `CharID`=0 WHERE `CharID`>1;
 UPDATE `fwworlddevdb`.`guildlist_3` SET `CharID`=0 WHERE `CharID`>1;
